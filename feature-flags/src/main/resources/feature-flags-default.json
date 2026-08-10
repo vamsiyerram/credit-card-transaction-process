@@ -1,0 +1,27 @@
+{
+  "flags": {
+    "fraud-scoring-strategy": {
+      "enabled": true,
+      "variants": [
+        { "name": "v1-threshold", "weight": 70 },
+        { "name": "v2-weighted", "weight": 30 }
+      ],
+      "defaultVariant": "v1-threshold"
+    },
+    "fraud-fail-policy": {
+      "enabled": true,
+      "variants": [
+        { "name": "OPEN", "weight": 100 }
+      ],
+      "defaultVariant": "OPEN"
+    },
+    "gateway-rate-limit-profile": {
+      "enabled": true,
+      "variants": [
+        { "name": "standard", "weight": 80 },
+        { "name": "strict", "weight": 20 }
+      ],
+      "defaultVariant": "standard"
+    }
+  }
+}

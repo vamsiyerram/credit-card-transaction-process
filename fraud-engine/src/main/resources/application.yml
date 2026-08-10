@@ -1,0 +1,24 @@
+server:
+  port: 8083
+
+spring:
+  application:
+    name: fraud-engine
+
+# feature-flags.aws.enabled defaults to false - the local classpath fallback
+# (feature-flags-default.json, shipped in the feature-flags module) is used
+# until you `terraform apply` the infra/terraform stack and fill these in.
+feature-flags:
+  aws:
+    enabled: ${FEATURE_FLAGS_AWS_ENABLED:true}
+    region: ${AWS_REGION:us-east-1}
+    application-id: ${FEATURE_FLAGS_APPLICATION_ID:}
+    environment-id: ${FEATURE_FLAGS_ENVIRONMENT_ID:}
+    configuration-profile-id: ${FEATURE_FLAGS_PROFILE_ID:}
+    poll-interval-seconds: 45
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

@@ -1,0 +1,18 @@
+server:
+  port: 8085
+
+spring:
+  application:
+    name: network-adapter
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+network:
+  # Magic amounts to exercise saga failure paths in demos - see README.
+  issuer-decline-amount: 5000.00
+  issuer-timeout-amount: 4444.00
+  issuer-timeout-millis: 5000

@@ -1,0 +1,2 @@
+merchant_id,merchant_txn_ref,hold_id,amount,currency,captured_at
+merchant-001,txn-settle-001,0c74556f-bc5b-4f90-86e0-5f405fe15efe,42.50,USD,2026-07-25T04:13:11.545349Z

@@ -1,0 +1,52 @@
+server:
+  port: 8086
+
+spring:
+  application:
+    name: settlement
+  datasource:
+    url: jdbc:postgresql://localhost:5432/settlement_db
+    username: ccx
+    password: ccx
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  kafka:
+    bootstrap-servers: localhost:9092
+    consumer:
+      group-id: settlement
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+
+settlement:
+  # Simulates the network cutoff: how often a batch is cut from whatever has
+  # accumulated since the last one. A real network cutoff is once or twice a
+  # day; this is shortened for a runnable local demo.
+  batch:
+    fixed-delay-ms: 10000
+  output-dir: ./settlement-files
+  receipts:
+    s3:
+      # Bucket must already exist - see infra/terraform/s3.tf (not applied by
+      # default, same as AppConfig; run `terraform apply` and export the output
+      # bucket name). Left un-provisioned, the service still starts and settles
+      # batches normally - only receipt upload/download fails per-transaction
+      # (recorded as Receipt.status=FAILED, see ReceiptService), not the batch.
+      bucket: ${SETTLEMENT_RECEIPTS_BUCKET:ccx-settlement-receipts-local}
+      region: ${AWS_REGION:us-east-1}
+      key-prefix: receipts
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

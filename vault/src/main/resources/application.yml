@@ -1,0 +1,27 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: vault
+  datasource:
+    url: jdbc:postgresql://localhost:5432/vault_db
+    username: ccx
+    password: ccx
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+vault:
+  # AES-256 key, base64-encoded. Demo key only - inject via env var in real deployments.
+  encryption-key: ${VAULT_ENCRYPTION_KEY:MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

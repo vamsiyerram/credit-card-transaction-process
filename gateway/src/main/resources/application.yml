@@ -1,0 +1,70 @@
+server:
+  port: 8090
+
+spring:
+  application:
+    name: gateway
+  data:
+    redis:
+      host: localhost
+      port: 6379
+  cloud:
+    gateway:
+      routes:
+        - id: authorize
+          uri: http://localhost:8081
+          predicates:
+            - Path=/v1/payments/**
+          filters:
+            # Per-merchant rate limiting is now handled by FlagDrivenRateLimitFilter
+            # (a GlobalFilter), driven by the "gateway-rate-limit-profile" flag
+            # instead of a single static RequestRateLimiter config here.
+            - name: CircuitBreaker
+              args:
+                name: orchestratorCB
+                fallbackUri: forward:/fallback/payments
+      httpclient:
+        connect-timeout: 500
+        response-timeout: 3s
+
+# Demo-only merchant registry: api-key -> merchantId. In production this is
+# replaced by mTLS client-cert validation (see README) - the identity source
+# changes, but everything downstream of "we know the merchant" stays the same.
+gateway:
+  merchants:
+    demo-key-merchant-001: merchant-001
+    demo-key-merchant-002: merchant-002
+    # merchant-test-1 deterministically buckets into the "strict" rate-limit
+    # variant with the default flag weights (80/20) - handy for demonstrating
+    # gateway-rate-limit-profile without hunting for a merchant id by hand.
+    demo-key-merchant-003: merchant-test-1
+  idempotency:
+    ttl-seconds: 60
+  rate-limit:
+    standard-per-second: 100
+    strict-per-second: 20
+
+feature-flags:
+  aws:
+    enabled: ${FEATURE_FLAGS_AWS_ENABLED:true}
+    region: ${AWS_REGION:us-east-1}
+    application-id: ${FEATURE_FLAGS_APPLICATION_ID:}
+    environment-id: ${FEATURE_FLAGS_ENVIRONMENT_ID:}
+    configuration-profile-id: ${FEATURE_FLAGS_PROFILE_ID:}
+    poll-interval-seconds: 45
+
+resilience4j:
+  circuitbreaker:
+    instances:
+      orchestratorCB:
+        sliding-window-size: 10
+        minimum-number-of-calls: 5
+        failure-rate-threshold: 50
+        wait-duration-in-open-state: 10s
+        permitted-number-of-calls-in-half-open-state: 3
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info

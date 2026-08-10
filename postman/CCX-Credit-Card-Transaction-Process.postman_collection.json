@@ -1,0 +1,891 @@
+{
+  "info": {
+    "_postman_id": "e3a1c2d4-7b6f-4a1e-9c3d-ccxcollection01",
+    "name": "Credit Card Transaction Process",
+    "description": "Full API surface for the credit-card-transaction-process platform: gateway (recommended entry point), orchestrator, vault, fraud-engine, ledger, network-adapter, settlement, reconciliation.\n\nImport the companion \"CCX Local\" environment alongside this collection and select it before sending requests.\n\nHeader rules:\n- Every request through the GATEWAY needs `X-Api-Key` (merchant auth) and, on POST, `Idempotency-Key`.\n- Direct calls to any service (bypassing the gateway) only need `Content-Type: application/json` on POST bodies - no API key or idempotency header, since those are gateway-only concerns.\n- All JSON bodies use `Content-Type: application/json`.\n\nStart the stack per the project README, then run folders top to bottom. The \"Full Flow - Happy Path\" folder chains authorize -> capture -> settlement -> reconciliation using Postman environment variables set by each step's test script.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Gateway (recommended entry point)",
+      "description": "Edge for all payment traffic. Requires X-Api-Key on every request and Idempotency-Key on every POST. Routes to the orchestrator at /v1/payments/**.",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{gatewayUrl}}/actuator/health", "host": ["{{gatewayUrl}}"], "path": ["actuator", "health"] },
+            "description": "No auth required - actuator health endpoints are not routed through the payment path."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Approve",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);",
+                  "const body = pm.response.json();",
+                  "pm.test('APPROVED', () => body.status === 'APPROVED');",
+                  "if (body.transactionId) { pm.environment.set('transactionId', body.transactionId); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text", "description": "Required. Resolves to a merchant id (stand-in for mTLS client-cert auth)." },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text", "description": "Required on every POST. Collapses concurrent duplicate sends for 60s (Redis lock)." }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-approve-{{$timestamp}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 50.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "Amount < 1000 -> fraud APPROVE, mock issuer approves -> 200 APPROVED. Sets {{transactionId}} for the Capture requests below."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Fraud Decline (amount >= 9000)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);",
+                  "const body = pm.response.json();",
+                  "pm.test('FRAUD_DECLINE', () => body.declineReason === 'FRAUD_DECLINE');",
+                  "if (body.transactionId) { pm.environment.set('declinedTransactionId', body.transactionId); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-fraud-decline-{{$timestamp}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 9500.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "Amount >= 9000 -> fraud DECLINE. Nothing was ever held, so no compensation runs. Sets {{declinedTransactionId}} for the 'Capture - Not Approved' request."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Issuer Decline (amount == 5000.00)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-issuer-decline-{{$timestamp}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 5000.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "Exactly 5000.00 -> fraud passes, mock issuer declines -> hold released, DECLINED with reason ISSUER_DECLINE_INSUFFICIENT_FUNDS."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Network Timeout Compensation (amount == 4444.00)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-timeout-{{$timestamp}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 4444.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "Mock issuer sleeps 5s; the orchestrator's read-timeout is 2s, so this call takes ~2.3s and returns DECLINED with reason NETWORK_TIMEOUT_COMPENSATED. Under the hood: a reversal is fired keyed on stan, and the ledger hold is released."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - merchant-002 (multi-tenant / rate-limit demo)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "X-Api-Key", "value": "{{apiKeyMerchant2}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId2}}\",\n  \"merchantTxnRef\": \"txn-m2-{{$timestamp}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 25.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "Shows a second merchant's API key resolving to a different merchantId. Per-merchant rate limiting means merchant-002's traffic can't be starved by merchant-001's."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Missing X-Api-Key (expect 401)",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('401 Unauthorized', () => pm.response.code === 401);"] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-noauth-{{$timestamp}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 50.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "No X-Api-Key header -> ApiKeyAuthenticationFilter rejects with 401 before the request ever reaches the orchestrator."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Unknown X-Api-Key (expect 401)",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('401 Unauthorized', () => pm.response.code === 401);"] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "X-Api-Key", "value": "invalid-key-xyz", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-badkey-{{$timestamp}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 50.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "X-Api-Key present but not in the merchant registry -> 401."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Missing Idempotency-Key (expect 400)",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('400 Bad Request', () => pm.response.code === 400);"] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-noidem-{{$timestamp}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 50.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "POST with no Idempotency-Key header -> IdempotencyFilter rejects with 400."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Duplicate Idempotency-Key (send twice for 409)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "idem-fixed-demo-001", "type": "text", "description": "Fixed value on purpose - send this request twice in a row." }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-fixed-demo-001\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 15.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "Both the Idempotency-Key header AND the body are fixed values. Send once -> 200. Send again immediately (within 60s) -> 409 Duplicate request in progress, from the gateway's Redis lock. Wait past 60s and resend -> 200 again, replaying the orchestrator's cached result for the same merchantTxnRef."
+          },
+          "response": []
+        },
+        {
+          "name": "Capture Transaction",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200', () => pm.response.code === 200);",
+                  "const body = pm.response.json();",
+                  "pm.test('CAPTURED', () => body.status === 'CAPTURED');",
+                  "if (body.holdId) { pm.environment.set('holdId', body.holdId); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": { "mode": "raw", "raw": "" },
+            "url": {
+              "raw": "{{gatewayUrl}}/v1/payments/{{transactionId}}/capture",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["v1", "payments", "{{transactionId}}", "capture"]
+            },
+            "description": "Run 'Authorize - Approve' first to populate {{transactionId}}. Marks the hold CAPTURED and writes the outbox row that feeds settlement."
+          },
+          "response": []
+        },
+        {
+          "name": "Capture - Already Captured (idempotent replay)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text", "description": "Use a fresh key here so the gateway's dedupe lock doesn't block this from reaching the ledger." }
+            ],
+            "body": { "mode": "raw", "raw": "" },
+            "url": {
+              "raw": "{{gatewayUrl}}/v1/payments/{{transactionId}}/capture",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["v1", "payments", "{{transactionId}}", "capture"]
+            },
+            "description": "Send after 'Capture Transaction' has already succeeded once. Returns the same CAPTURED status - no duplicate outbox row is written on the ledger side."
+          },
+          "response": []
+        },
+        {
+          "name": "Capture - Not Approved (expect 409)",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('409 Conflict', () => pm.response.code === 409);"] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": { "mode": "raw", "raw": "" },
+            "url": {
+              "raw": "{{gatewayUrl}}/v1/payments/{{declinedTransactionId}}/capture",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["v1", "payments", "{{declinedTransactionId}}", "capture"]
+            },
+            "description": "Run 'Authorize - Fraud Decline' first to populate {{declinedTransactionId}}. Capturing a DECLINED transaction returns 409 - only APPROVED transactions can be captured."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Full Flow - Happy Path",
+      "description": "Run in order (Postman Collection Runner with a delay, or manually). Chains authorize -> capture -> settlement -> reconciliation via environment variables set by each step's test script.",
+      "item": [
+        {
+          "name": "1) Authorize (Approve)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": { "type": "text/javascript", "exec": ["pm.environment.set('merchantTxnRef', 'txn-fullflow-' + Date.now());"] }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 APPROVED', () => {",
+                  "  const body = pm.response.json();",
+                  "  return pm.response.code === 200 && body.status === 'APPROVED';",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.environment.set('transactionId', body.transactionId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"{{merchantTxnRef}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 42.50,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{gatewayUrl}}/v1/payments/authorize", "host": ["{{gatewayUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "Pre-request script pins {{merchantTxnRef}} so steps 3 and 4 can look up the same transaction."
+          },
+          "response": []
+        },
+        {
+          "name": "2) Capture",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 200 CAPTURED', () => {",
+                  "  const body = pm.response.json();",
+                  "  return pm.response.code === 200 && body.status === 'CAPTURED';",
+                  "});",
+                  "const body = pm.response.json();",
+                  "pm.environment.set('holdId', body.holdId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "X-Api-Key", "value": "{{apiKey}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{$guid}}", "type": "text" }
+            ],
+            "body": { "mode": "raw", "raw": "" },
+            "url": {
+              "raw": "{{gatewayUrl}}/v1/payments/{{transactionId}}/capture",
+              "host": ["{{gatewayUrl}}"],
+              "path": ["v1", "payments", "{{transactionId}}", "capture"]
+            },
+            "description": "After this succeeds: wait ~15s (2s outbox relay poll + 10s settlement batch cutoff) before running steps 3 and 4."
+          },
+          "response": []
+        },
+        {
+          "name": "3) Check Settlement Status",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('SETTLED', () => pm.response.json().status === 'SETTLED');"] } }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{settlementUrl}}/settlement/transactions?merchantId={{merchantId}}&merchantTxnRef={{merchantTxnRef}}",
+              "host": ["{{settlementUrl}}"],
+              "path": ["settlement", "transactions"],
+              "query": [
+                { "key": "merchantId", "value": "{{merchantId}}" },
+                { "key": "merchantTxnRef", "value": "{{merchantTxnRef}}" }
+              ]
+            },
+            "description": "Should show status SETTLED with a batchId once the settlement service has cut a batch containing this transaction."
+          },
+          "response": []
+        },
+        {
+          "name": "4) Check Reconciliation Status",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('MATCHED', () => pm.response.json().status === 'MATCHED');"] } }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{reconciliationUrl}}/reconciliation/status?merchantId={{merchantId}}&merchantTxnRef={{merchantTxnRef}}",
+              "host": ["{{reconciliationUrl}}"],
+              "path": ["reconciliation", "status"],
+              "query": [
+                { "key": "merchantId", "value": "{{merchantId}}" },
+                { "key": "merchantTxnRef", "value": "{{merchantTxnRef}}" }
+              ]
+            },
+            "description": "MATCHED means both the TransactionCaptured and TransactionSettled events were seen and reconciled for this transaction."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Orchestrator (direct)",
+      "description": "Bypasses the gateway entirely. No X-Api-Key or Idempotency-Key needed - those are gateway-only concerns. Only Content-Type is required on POST bodies.",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{orchestratorUrl}}/actuator/health", "host": ["{{orchestratorUrl}}"], "path": ["actuator", "health"] }
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Approve",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const body = pm.response.json();",
+                  "if (body.transactionId) { pm.environment.set('orchestratorTransactionId', body.transactionId); }"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-direct-{{$timestamp}}\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 50.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{orchestratorUrl}}/v1/payments/authorize", "host": ["{{orchestratorUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "Same saga as the gateway route, called directly. Useful for isolating orchestrator behavior from gateway concerns."
+          },
+          "response": []
+        },
+        {
+          "name": "Capture Transaction",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": { "mode": "raw", "raw": "" },
+            "url": {
+              "raw": "{{orchestratorUrl}}/v1/payments/{{orchestratorTransactionId}}/capture",
+              "host": ["{{orchestratorUrl}}"],
+              "path": ["v1", "payments", "{{orchestratorTransactionId}}", "capture"]
+            },
+            "description": "Run 'Authorize - Approve' (this folder) first to populate {{orchestratorTransactionId}}."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Duplicate In-Flight (expect 409)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-direct-inflight-demo\",\n  \"pan\": \"{{samplePan}}\",\n  \"amount\": 30.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{orchestratorUrl}}/v1/payments/authorize", "host": ["{{orchestratorUrl}}"], "path": ["v1", "payments", "authorize"] },
+            "description": "Fires two of these near-simultaneously (e.g. via Collection Runner with 0ms delay, two iterations) to see one race the other: whichever saga row is still non-terminal when the second request's idempotency check runs gets a 409 Conflict. Normally too fast a window to hit manually with single sends."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Vault (direct)",
+      "description": "PCI-scoped tokenization service. No merchant auth - only ever called internally by the orchestrator in production.",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{vaultUrl}}/actuator/health", "host": ["{{vaultUrl}}"], "path": ["actuator", "health"] }
+          },
+          "response": []
+        },
+        {
+          "name": "Tokenize PAN",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.code === 201);",
+                  "const body = pm.response.json();",
+                  "pm.environment.set('token', body.token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pan\": \"{{samplePan}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{vaultUrl}}/vault/tokens", "host": ["{{vaultUrl}}"], "path": ["vault", "tokens"] },
+            "description": "Returns { token, panLast4 }. Sets {{token}} for the Fraud/Ledger/Network folders below."
+          },
+          "response": []
+        },
+        {
+          "name": "Tokenize - Invalid PAN (expect 400)",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('400 Bad Request', () => pm.response.code === 400);"] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"pan\": \"123\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{vaultUrl}}/vault/tokens", "host": ["{{vaultUrl}}"], "path": ["vault", "tokens"] },
+            "description": "pan must be 12-19 digits - bean validation rejects this with 400."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Fraud Engine (direct)",
+      "description": "Stateless rule-based risk scoring. Called by the orchestrator with a circuit breaker + tight timeout.",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{fraudUrl}}/actuator/health", "host": ["{{fraudUrl}}"], "path": ["actuator", "health"] }
+          },
+          "response": []
+        },
+        {
+          "name": "Score - Low Risk (Approve)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{token}}\",\n  \"merchantId\": \"{{merchantId}}\",\n  \"amount\": 50.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{fraudUrl}}/fraud/score", "host": ["{{fraudUrl}}"], "path": ["fraud", "score"] },
+            "description": "Amount < 1000 -> decision APPROVE. Run 'Tokenize PAN' first to populate {{token}} (any string works too, the fraud engine doesn't validate against the vault)."
+          },
+          "response": []
+        },
+        {
+          "name": "Score - Review Range (amount 2000.00)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{token}}\",\n  \"merchantId\": \"{{merchantId}}\",\n  \"amount\": 2000.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{fraudUrl}}/fraud/score", "host": ["{{fraudUrl}}"], "path": ["fraud", "score"] },
+            "description": "1000 <= amount < 9000 -> decision REVIEW (the saga proceeds anyway in this slice - see README)."
+          },
+          "response": []
+        },
+        {
+          "name": "Score - Decline Range (amount 9500.00)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"token\": \"{{token}}\",\n  \"merchantId\": \"{{merchantId}}\",\n  \"amount\": 9500.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{fraudUrl}}/fraud/score", "host": ["{{fraudUrl}}"], "path": ["fraud", "score"] },
+            "description": "Amount >= 9000 -> decision DECLINE."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Ledger (direct)",
+      "description": "Financial source of truth. Places/releases/captures holds, idempotent per (merchantId, merchantTxnRef) for placeHold and per holdId for release/capture.",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{ledgerUrl}}/actuator/health", "host": ["{{ledgerUrl}}"], "path": ["actuator", "health"] }
+          },
+          "response": []
+        },
+        {
+          "name": "Place Hold",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status 201', () => pm.response.code === 201);",
+                  "const body = pm.response.json();",
+                  "pm.environment.set('holdId', body.holdId);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-ledger-{{$timestamp}}\",\n  \"token\": \"{{token}}\",\n  \"amount\": 50.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{ledgerUrl}}/ledger/holds", "host": ["{{ledgerUrl}}"], "path": ["ledger", "holds"] },
+            "description": "Idempotent on (merchantId, merchantTxnRef) - resending with the same pair returns the existing hold. Sets {{holdId}} for Release/Capture below."
+          },
+          "response": []
+        },
+        {
+          "name": "Release Hold",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": { "mode": "raw", "raw": "" },
+            "url": { "raw": "{{ledgerUrl}}/ledger/holds/{{holdId}}/release", "host": ["{{ledgerUrl}}"], "path": ["ledger", "holds", "{{holdId}}", "release"] },
+            "description": "Idempotent - releasing an already-released hold is a no-op, not an error (needed since this is fired as a saga compensating action and may be retried)."
+          },
+          "response": []
+        },
+        {
+          "name": "Capture Hold",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": { "mode": "raw", "raw": "" },
+            "url": { "raw": "{{ledgerUrl}}/ledger/holds/{{holdId}}/capture", "host": ["{{ledgerUrl}}"], "path": ["ledger", "holds", "{{holdId}}", "capture"] },
+            "description": "Transitions ACTIVE -> CAPTURED and writes a TransactionCaptured row to the outbox table in the same DB transaction. Idempotent - capturing twice returns the same state, no duplicate outbox row."
+          },
+          "response": []
+        },
+        {
+          "name": "Capture Hold - Not Found (expect 404)",
+          "event": [
+            { "listen": "test", "script": { "type": "text/javascript", "exec": ["pm.test('404 Not Found', () => pm.response.code === 404);"] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": { "mode": "raw", "raw": "" },
+            "url": {
+              "raw": "{{ledgerUrl}}/ledger/holds/00000000-0000-0000-0000-000000000000/capture",
+              "host": ["{{ledgerUrl}}"],
+              "path": ["ledger", "holds", "00000000-0000-0000-0000-000000000000", "capture"]
+            },
+            "description": "Nonexistent holdId -> 404."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Network Adapter (direct)",
+      "description": "Mock ISO 8583 issuer. The stan (Systems Trace Audit Number) is caller-supplied, matching how a real acquirer/switch assigns it before the request goes out - not returned by the issuer.",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{networkUrl}}/actuator/health", "host": ["{{networkUrl}}"], "path": ["actuator", "health"] }
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Approved",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": { "type": "text/javascript", "exec": ["pm.environment.set('stan', String(Math.floor(100000 + Math.random() * 900000)));"] }
+            },
+            {
+              "listen": "test",
+              "script": { "type": "text/javascript", "exec": ["pm.test('approved true', () => pm.response.json().approved === true);"] }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stan\": \"{{stan}}\",\n  \"holdId\": \"{{holdId}}\",\n  \"token\": \"{{token}}\",\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-net-{{$timestamp}}\",\n  \"amount\": 50.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{networkUrl}}/network/authorizations", "host": ["{{networkUrl}}"], "path": ["network", "authorizations"] },
+            "description": "Pre-request script generates a fresh 6-digit {{stan}}. Any amount other than 5000.00 or 4444.00 approves. Idempotent per (merchantId, merchantTxnRef): resending the same pair replays the original outcome instead of re-authorizing."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Issuer Decline (amount 5000.00)",
+          "event": [
+            { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["pm.environment.set('stan', String(Math.floor(100000 + Math.random() * 900000)));"] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stan\": \"{{stan}}\",\n  \"holdId\": \"{{holdId}}\",\n  \"token\": \"{{token}}\",\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-net-decline-{{$timestamp}}\",\n  \"amount\": 5000.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{networkUrl}}/network/authorizations", "host": ["{{networkUrl}}"], "path": ["network", "authorizations"] },
+            "description": "approved: false, declineReason: ISSUER_DECLINE_INSUFFICIENT_FUNDS."
+          },
+          "response": []
+        },
+        {
+          "name": "Authorize - Timeout Scenario (amount 4444.00, ~5s response)",
+          "event": [
+            { "listen": "prerequest", "script": { "type": "text/javascript", "exec": ["pm.environment.set('stan', String(Math.floor(100000 + Math.random() * 900000)));"] } }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stan\": \"{{stan}}\",\n  \"holdId\": \"{{holdId}}\",\n  \"token\": \"{{token}}\",\n  \"merchantId\": \"{{merchantId}}\",\n  \"merchantTxnRef\": \"txn-net-timeout-{{$timestamp}}\",\n  \"amount\": 4444.00,\n  \"currency\": \"{{currency}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{networkUrl}}/network/authorizations", "host": ["{{networkUrl}}"], "path": ["network", "authorizations"] },
+            "description": "Deliberately sleeps ~5s before responding (still approves) - called directly like this it just looks slow. It's the orchestrator's 2s client read-timeout that turns this into the NETWORK_TIMEOUT_COMPENSATED path. May need to raise Postman's request timeout setting to see the full response here."
+          },
+          "response": []
+        },
+        {
+          "name": "Reverse Authorization",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json", "type": "text" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"stan\": \"{{stan}}\"\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": { "raw": "{{networkUrl}}/network/reversals", "host": ["{{networkUrl}}"], "path": ["network", "reversals"] },
+            "description": "Compensating action (ISO 8583 0400-style), keyed on stan only - not rrn - since a timeout means the caller may never have received one. Idempotent: reversing an already-reversed or unknown stan both return reversed: true. Uses {{stan}} set by the last 'Authorize' request's pre-request script in this folder."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Settlement (direct)",
+      "description": "Windowed aggregator. Consumes TransactionCaptured off Kafka, batches on a fixed schedule, writes the clearing file, emits TransactionSettled.",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{settlementUrl}}/actuator/health", "host": ["{{settlementUrl}}"], "path": ["actuator", "health"] }
+          },
+          "response": []
+        },
+        {
+          "name": "Get All Batches",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{settlementUrl}}/settlement/batches", "host": ["{{settlementUrl}}"], "path": ["settlement", "batches"] },
+            "description": "Lists every settlement batch cut so far, including the generated clearing file path."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Transaction Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{settlementUrl}}/settlement/transactions?merchantId={{merchantId}}&merchantTxnRef={{merchantTxnRef}}",
+              "host": ["{{settlementUrl}}"],
+              "path": ["settlement", "transactions"],
+              "query": [
+                { "key": "merchantId", "value": "{{merchantId}}" },
+                { "key": "merchantTxnRef", "value": "{{merchantTxnRef}}" }
+              ]
+            },
+            "description": "PENDING_SETTLEMENT until the next batch cutoff, then SETTLED with a batchId. Requires both query params."
+          },
+          "response": []
+        },
+        {
+          "name": "Download Receipt",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{settlementUrl}}/settlement/receipts/{{merchantId}}/{{merchantTxnRef}}",
+              "host": ["{{settlementUrl}}"],
+              "path": ["settlement", "receipts", "{{merchantId}}", "{{merchantTxnRef}}"]
+            },
+            "description": "Streams the receipt PDF from S3. 404 until the transaction has been through a settlement batch AND the S3 upload succeeded (SETTLEMENT_RECEIPTS_BUCKET must be a real, terraform-applied bucket)."
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Reconciliation (direct)",
+      "description": "Matches TransactionCaptured against TransactionSettled per (merchantId, merchantTxnRef).",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{reconciliationUrl}}/actuator/health", "host": ["{{reconciliationUrl}}"], "path": ["actuator", "health"] }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Status",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{reconciliationUrl}}/reconciliation/status?merchantId={{merchantId}}&merchantTxnRef={{merchantTxnRef}}",
+              "host": ["{{reconciliationUrl}}"],
+              "path": ["reconciliation", "status"],
+              "query": [
+                { "key": "merchantId", "value": "{{merchantId}}" },
+                { "key": "merchantTxnRef", "value": "{{merchantTxnRef}}" }
+              ]
+            },
+            "description": "AWAITING_SETTLEMENT -> MATCHED once both the capture and settlement events have been seen. Requires both query params."
+          },
+          "response": []
+        },
+        {
+          "name": "Get Anomalies",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{reconciliationUrl}}/reconciliation/anomalies", "host": ["{{reconciliationUrl}}"], "path": ["reconciliation", "anomalies"] },
+            "description": "Lists records in ANOMALY_SETTLED_WITHOUT_CAPTURE - a settlement event arrived with no matching capture on record."
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}
